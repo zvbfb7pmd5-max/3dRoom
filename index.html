@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Комната чудес</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#fff;font:16px -apple-system,sans-serif;touch-action:none;-webkit-user-select:none}
+video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+#msg{position:fixed;top:calc(env(safe-area-inset-top) + 12px);left:12px;right:12px;text-align:center;text-shadow:0 1px 4px #000;pointer-events:none}
+#bar{position:fixed;bottom:calc(env(safe-area-inset-bottom) + 14px);left:0;right:0;display:flex;gap:8px;justify-content:center}
+button{border:0;border-radius:24px;padding:13px 18px;font-size:15px;background:#fffd;color:#111}
+</style></head><body>
+<video id="v" playsinline muted autoplay></video><canvas id="c"></canvas>
+<div id="msg">Встаньте в центре комнаты и нажмите «Старт»</div>
+<div id="bar"><button id="start">Старт</button></div>
+<script type="module">
+const v=document.getElementById('v'),c=document.getElementById('c'),g=c.getContext('2d'),msg=document.getElementById('msg'),bar=document.getElementById('bar');
+const off=document.createElement('canvas'),o=off.getContext('2d');
+let W,H,F,mode='idle',yaw=0,pitch=0,R,sensor=false,hand=null,lm=null,bed=null,cubes=[],held=null,last=0,crack=0,pinch=false,lastVT=0;
+const rad=Math.PI/180,FLOOR=-1.4;
+function size(){const d=Math.min(devicePixelRatio,2);W=innerWidth;H=innerHeight;for(const k of[c,off]){k.width=W*d;k.height=H*d;k.getContext('2d').setTransform(d,0,0,d,0,0)}F=Math.max(W,H)*.75}
+size();addEventListener('resize',size);
+// матрица: столбцы = оси телефона (вправо, вверх, к лицу) в мире
+function orient(a,b,y){const cA=Math.cos(a),sA=Math.sin(a),cB=Math.cos(b),sB=Math.sin(b),cG=Math.cos(y),sG=Math.sin(y);
+R=[[cA*cG-sA*sB*sG,sA*cG+cA*sB*sG,-cB*sG],[-sA*cB,cA*cB,sB],[cA*sG+sA*sB*cG,sA*sG-cA*sB*cG,cB*cG]]}
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const cam=p=>[dot(p,R[0]),dot(p,R[1]),-dot(p,R[2])];
+const scr=q=>[W/2+F*q[0]/q[2],H/2-F*q[1]/q[2]];
+const world=(sx,sy,z)=>{const x=(sx-W/2)*z/F,y=(H/2-sy)*z/F;return[0,1,2].map(i=>R[0][i]*x+R[1][i]*y-R[2][i]*z)};
+// сетка-сфера вокруг вас
+const tris=[],P=(az,el)=>[3*Math.cos(el*rad)*Math.sin(az*rad),3*Math.cos(el*rad)*Math.cos(az*rad),3*Math.sin(el*rad)];
+for(let el=-70;el<80;el+=12)for(let az=0;az<360;az+=12){const a=P(az,el),b=P(az+12,el),d=P(az,el+12),e=P(az+12,el+12);
+for(const t of[[a,b,d],[b,e,d]]){const m=[0,1,2].map(i=>(t[0][i]+t[1][i]+t[2][i])/3),l=Math.hypot(...m);tris.push({p:t,m,n:m.map(x=>x/l),t:0,r:Math.random()})}}
+const stars=Array.from({length:700},()=>{const z=.45+Math.random()*.55,a=Math.random()*6.283,r=Math.sqrt(1-z*z);return{p:[r*Math.cos(a)*3,r*Math.sin(a)*3,z*3],s:Math.random()*1.7+.4}});
+function path(q){g.beginPath();q.forEach((p,i)=>{const s=scr(p);i?g.lineTo(...s):g.moveTo(...s)});g.closePath()}
+function buttons(list){bar.innerHTML='';for(const[t,f]of list){const b=document.createElement('button');b.textContent=t;b.onclick=f;bar.append(b)}}
+document.getElementById('start').onclick=async()=>{
+ try{if(window.DeviceOrientationEvent?.requestPermission)await DeviceOrientationEvent.requestPermission()}catch(e){}
+ addEventListener('deviceorientation',e=>{if(e.beta==null)return;sensor=true;orient(e.alpha*rad,e.beta*rad,e.gamma*rad)});
+ try{v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280}},audio:false});await v.play()}
+ catch(e){msg.textContent='Нет доступа к камере. Откройте сайт по https в Safari и разрешите камеру.';return}
+ mode='scan';buttons([['Готово',done]]);loadHand();
+};
+async function loadHand(){try{const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+ const M=await import(base+'/vision_bundle.mjs'),fs=await M.FilesetResolver.forVisionTasks(base+'/wasm');
+ lm=await M.HandLandmarker.createFromOptions(fs,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:'GPU'},runningMode:'VIDEO',numHands:1});
+}catch(e){msg.textContent='Не удалось загрузить отслеживание руки. Проверьте интернет.'}}
+function done(){mode='play';buttons([['🟦 Куб',addCube],['🛏 Кровать здесь',setBed],['🗑',()=>{cubes=[];held=null}]]);
+ msg.textContent='Наведите центр экрана на кровать и нажмите «Кровать здесь». Щипок пальцами берёт куб.'}
+function setBed(){const d=world(W/2,H/2,1);if(d[2]>-.15){msg.textContent='Наклоните телефон вниз, на кровать';return}
+ const k=-.8/d[2];bed={x:d[0]*k,y:d[1]*k,z:-.8,h:.75};msg.textContent='Кровать отмечена. Создайте куб!'}
+function addCube(){const d=world(W/2,H*.6,1.3);cubes.push({p:d,v:[0,0,0],s:.22,a:[Math.random(),Math.random()],w:[0,0],h:Math.random()*360})}
+function physics(dt){for(const q of cubes){if(q===held)continue;const oldZ=q.p[2];q.v[2]-=6*dt;
+ for(let i=0;i<3;i++)q.p[i]+=q.v[i]*dt;q.a[0]+=q.w[0]*dt;q.a[1]+=q.w[1]*dt;const h=q.s/2;
+ let top=FLOOR;if(bed&&Math.abs(q.p[0]-bed.x)<bed.h&&Math.abs(q.p[1]-bed.y)<bed.h&&oldZ-h>=bed.z-.02)top=bed.z;
+ if(q.p[2]-h<top){const soft=top>FLOOR;q.p[2]=top+h;q.v[2]=Math.abs(q.v[2])>.6?-q.v[2]*(soft?.2:.4):0;q.v[0]*=.85;q.v[1]*=.85;
+  q.w=q.w.map(x=>x*.8);if(!q.v[2])q.a=q.a.map(x=>x+(Math.round(x/1.5708)*1.5708-x)*.2)}}}
+function drawCube(q){const h=q.s/2,[a,b]=q.a,V=[];for(let i=0;i<8;i++){let x=i&1?h:-h,y=i&2?h:-h,z=i&4?h:-h;
+ [y,z]=[y*Math.cos(a)-z*Math.sin(a),y*Math.sin(a)+z*Math.cos(a)];[x,y]=[x*Math.cos(b)-y*Math.sin(b),x*Math.sin(b)+y*Math.cos(b)];V.push(cam([q.p[0]+x,q.p[1]+y,q.p[2]+z]))}
+ if(V.some(p=>p[2]<.1))return;
+ [[0,1,3,2],[4,5,7,6],[0,1,5,4],[2,3,7,6],[0,2,6,4],[1,3,7,5]].map((f,i)=>({f,i,z:f.reduce((s,k)=>s+V[k][2],0)})).sort((a,b)=>b.z-a.z)
+ .forEach(({f,i})=>{path(f.map(k=>V[k]));g.fillStyle=`hsl(${q.h} 80% ${38+i*6}%)`;g.fill();g.strokeStyle='#fff9';g.lineWidth=1.5;g.stroke()})}
+function track(dt){if(!lm||v.readyState<2||v.currentTime===lastVT)return;lastVT=v.currentTime;
+ const r=lm.detectForVideo(v,performance.now()).landmarks[0];
+ if(!r){hand=null;held=null;pinch=false;return}
+ const s=Math.max(W/v.videoWidth,H/v.videoHeight),n=r.map(p=>[W/2+(p.x-.5)*v.videoWidth*s,H/2+(p.y-.5)*v.videoHeight*s]);
+ hand=hand?n.map((p,i)=>[(p[0]+hand[i][0])/2,(p[1]+hand[i][1])/2]):n;
+ const dist=(a,b)=>Math.hypot(hand[a][0]-hand[b][0],hand[a][1]-hand[b][1]),palm=dist(0,9)||1,ratio=dist(4,8)/palm;
+ const was=pinch;pinch=ratio<(was?.6:.4);const mx=(hand[4][0]+hand[8][0])/2,my=(hand[4][1]+hand[8][1])/2;
+ if(pinch&&!was&&mode==='play'){let best=110;for(const q of cubes){const k=cam(q.p);if(k[2]<.1)continue;const p=scr(k),d=Math.hypot(p[0]-mx,p[1]-my);if(d<best){best=d;held=q;q.z=k[2];q.palm=palm}}}
+ if(held&&pinch){const z=Math.min(3,Math.max(.5,held.z*held.palm/palm)),p=world(mx,my,z),t=performance.now(),el=Math.max((t-(held.t||t))/1000,.03);
+  held.v=held.t?p.map((x,i)=>held.v[i]*.4+Math.max(-5,Math.min(5,(x-held.p[i])/el))*.6):[0,0,0];held.p=p;held.t=t}
+ if(!pinch&&held){held.w=[held.v[0]*3,held.v[1]*3];held.t=0;held=null}}
+function drawArm(){if(!hand)return;const w=hand[0],m=hand[9],palm=Math.hypot(w[0]-m[0],w[1]-m[1]);
+ // плечо камера не видит, поэтому предплечье достраивается к нижнему правому краю
+ const sh=[W*1.1,H*1.08],el=[w[0]+(w[0]-m[0])*1.6+(sh[0]-w[0])*.3,w[1]+(w[1]-m[1])*1.6+(sh[1]-w[1])*.3];
+ const seg=[[w,el,.75,],[el,sh,1.1]];for(const f of[[0,1,2,3,4],[0,5,6,7,8],[5,9,10,11,12],[9,13,14,15,16],[0,17,18,19,20],[13,17]])for(let i=1;i<f.length;i++)seg.push([hand[f[i-1]],hand[f[i]],.32]);
+ seg.push([w,hand[9],.8]);o.clearRect(0,0,W,H);o.lineCap='round';
+ const draw=(extra,col)=>{o.strokeStyle=col;for(const[a,b,k]of seg){o.lineWidth=palm*k+extra;o.beginPath();o.moveTo(...a);o.lineTo(...b);o.stroke()}};
+ const gr=o.createLinearGradient(w[0],w[1]-palm*2,W,H);gr.addColorStop(0,'#5ff');gr.addColorStop(1,'#f5f');
+ draw(7,gr);o.globalCompositeOperation='destination-out';draw(0,'#000');o.globalCompositeOperation='source-over';
+ g.save();g.shadowColor=pinch?'#ff6':'#6ff';g.shadowBlur=18;g.drawImage(off,0,0,W,H);g.restore()}
+function loop(t){requestAnimationFrame(loop);const dt=Math.min((t-last)/1000,.033)||0;last=t;g.clearRect(0,0,W,H);
+ if(!sensor)orient(yaw,Math.PI/2+pitch,0);if(mode==='idle')return;
+ const fwd=R[2].map(x=>-x);
+ if(mode==='scan'){let n=0;for(const q of tris){if(!q.t&&dot(q.n,fwd)>.9)q.t=t+q.r*500;if(q.t)n++}
+  const pc=n/tris.length*100|0;msg.textContent=`Сканирование ${pc}% — медленно осмотрите стены, пол и потолок`;if(pc>=75)done()}
+ for(const q of tris){const sky=mode==='play'&&q.n[2]>.55;
+  if(sky&&!crack&&fwd[2]>.55){crack=t;navigator.vibrate?.(200)}
+  const age=crack&&sky?t-crack-q.r*1800:-1,k=q.p.map(cam);if(k.some(p=>p[2]<.3))continue;
+  if(age>0){path(k);g.fillStyle=g.strokeStyle='#050818';g.globalAlpha=Math.min(1,age/400);g.fill();g.lineWidth=1.5;g.stroke();
+   if(age<900){const f=age/900,mv=q.p.map(p=>cam([p[0]*(1-f*.3),p[1]*(1-f*.3),p[2]-f*f*2]));if(mv.every(p=>p[2]>.3)){path(mv);g.globalAlpha=1-f;g.fillStyle='#cbb';g.fill()}}}
+  else if(q.t&&q.t<t){const fade=mode==='scan'?1:Math.max(0,q.fade??=1)&&(q.fade-=dt*(.5+q.r));if(fade<=0)continue;
+   path(k);const fresh=Math.max(0,1-(t-q.t)/900);g.globalAlpha=fade;g.fillStyle=`hsla(${q.m[0]*40+150},90%,75%,${fresh*.6})`;g.fill();g.strokeStyle='#fff8';g.lineWidth=.8;g.stroke()}
+  g.globalAlpha=1}
+ if(crack&&t-crack>700)for(const s of stars){const k=cam(s.p);if(k[2]<.3)continue;g.globalAlpha=Math.min(1,(t-crack-700)/1500)*(.7+.3*Math.sin(t/400+s.s*9));g.fillStyle='#fff';g.beginPath();g.arc(...scr(k),s.s,0,7);g.fill()}
+ g.globalAlpha=1;track(dt);
+ if(mode==='play'){physics(dt);if(bed){const q=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([x,y])=>cam([bed.x+x*bed.h,bed.y+y*bed.h,bed.z]));if(q.every(p=>p[2]>.2)){path(q);g.strokeStyle='#6ff6';g.stroke()}}
+  cubes.slice().sort((a,b)=>cam(b.p)[2]-cam(a.p)[2]).forEach(drawCube)}
+ drawArm()}
+let px,py;c.onpointerdown=e=>{px=e.clientX;py=e.clientY};c.onpointermove=e=>{if(sensor||!e.buttons)return;yaw+=(e.clientX-px)/F;pitch=Math.max(-1.4,Math.min(1.4,pitch+(e.clientY-py)/F));px=e.clientX;py=e.clientY};
+orient(0,Math.PI/2,0);requestAnimationFrame(loop);
+</script></body></html>
